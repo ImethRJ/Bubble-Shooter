@@ -1,0 +1,758 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Neon Bubble Shooter</title>
+    <style>
+        :root {
+            --bg-color: #0f172a;
+            --panel-bg: #1e293b;
+            --accent: #38bdf8;
+            --text-primary: #f1f5f9;
+            --font-family: 'Segoe UI', system-ui, sans-serif;
+        }
+
+        * {
+            box-sizing: border-box;
+            user-select: none;
+        }
+
+        body {
+            margin: 0;
+            height: 100vh;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            background-color: var(--bg-color);
+            color: var(--text-primary);
+            font-family: var(--font-family);
+            overflow: hidden;
+        }
+
+        #game-container {
+            display: flex;
+            flex-direction: row;
+            background: var(--panel-bg);
+            padding: 20px;
+            border-radius: 16px;
+            box-shadow: 0 10px 25px rgba(0, 0, 0, 0.5);
+            gap: 20px;
+        }
+
+        #canvas-wrapper {
+            position: relative;
+            border: 2px solid #334155;
+            border-radius: 8px;
+            overflow: hidden;
+            background: #000;
+            cursor: crosshair;
+        }
+
+        canvas {
+            display: block;
+        }
+
+        #ui-panel {
+            width: 200px;
+            display: flex;
+            flex-direction: column;
+            gap: 24px;
+        }
+
+        .stat-box {
+            background: rgba(255, 255, 255, 0.05);
+            padding: 16px;
+            border-radius: 8px;
+            text-align: center;
+        }
+
+        .stat-label {
+            font-size: 0.85rem;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+            color: #94a3b8;
+            margin-bottom: 8px;
+        }
+
+        .stat-value {
+            font-size: 2rem;
+            font-weight: bold;
+            color: var(--accent);
+        }
+
+        #next-bubble-preview {
+            width: 80px;
+            height: 80px;
+            margin: 0 auto;
+            position: relative;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        .bubble-render {
+            width: 40px;
+            height: 40px;
+            border-radius: 50%;
+            box-shadow: inset -5px -5px 10px rgba(0, 0, 0, 0.3), 0 0 10px currentColor;
+            transition: all 0.3s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+        }
+
+        button {
+            background: var(--accent);
+            color: var(--bg-color);
+            border: none;
+            padding: 12px;
+            border-radius: 6px;
+            font-size: 1rem;
+            font-weight: bold;
+            cursor: pointer;
+            transition: filter 0.2s;
+        }
+
+        button:hover {
+            filter: brightness(1.1);
+        }
+
+        .hidden {
+            display: none !important;
+        }
+
+        #game-over-modal {
+            position: absolute;
+            top: 0;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            background: rgba(15, 23, 42, 0.9);
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            z-index: 10;
+        }
+    </style>
+</head>
+
+<body>
+
+    <div id="game-container">
+        <div id="canvas-wrapper">
+            <canvas id="gameCanvas" width="500" height="600"></canvas>
+            <div id="game-over-modal" class="hidden">
+                <h1 id="game-over-title">GAME OVER</h1>
+                <p>Final Score: <span id="final-score">0</span></p>
+                <button onclick="game.restart()">Play Again</button>
+            </div>
+        </div>
+
+        <div id="ui-panel">
+            <div class="stat-box">
+                <div class="stat-label">Score</div>
+                <div id="score-display" class="stat-value">0</div>
+            </div>
+            <div class="stat-box">
+                <div class="stat-label">Next</div>
+                <div id="next-bubble-preview">
+                    <!-- Javascript will insert preview here -->
+                </div>
+            </div>
+
+            <div style="flex-grow:1"></div>
+
+            <div class="stat-box">
+                <div class="stat-label">Controls</div>
+                <div style="font-size: 0.8rem; color: #cbd5e1; line-height: 1.5;">
+                    Move Mouse to Aim<br>
+                    Click to Shoot
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        /**
+         * Configuration Constants
+         */
+        const CONFIG = {
+            // Bubble & Grid sizes
+            BUBBLE_RADIUS: 20,
+            GRID_COLS: 12, // Number of bubbles horizontally (for even rows)
+            GRID_ROWS: 15,
+
+            // Projectile Physics
+            SPEED: 18,        // Pixels per frame
+
+            // Visuals
+            COLORS: [
+                '#ef4444', // Red
+                '#3b82f6', // Blue
+                '#22c55e', // Green
+                '#eab308', // Yellow
+                '#a855f7', // Purple
+                '#ec4899', // Pink
+            ]
+        };
+
+        // Derived Constants
+        const TILE_WIDTH = CONFIG.BUBBLE_RADIUS * 2;
+        // Vertical distance between rows in a hexagonal grid is r * sqrt(3)
+        const ROW_HEIGHT = CONFIG.BUBBLE_RADIUS * Math.sqrt(3);
+        const GRID_OFFSET_X = CONFIG.BUBBLE_RADIUS; // Left padding to center grid conceptually
+
+        /**
+         * Vector Math Helper
+         */
+        class Vec2 {
+            constructor(x, y) {
+                this.x = x;
+                this.y = y;
+            }
+
+            add(v) { return new Vec2(this.x + v.x, this.y + v.y); }
+            sub(v) { return new Vec2(this.x - v.x, this.y - v.y); }
+            scale(s) { return new Vec2(this.x * s, this.y * s); }
+            mag() { return Math.sqrt(this.x * this.x + this.y * this.y); }
+            normalize() {
+                const m = this.mag();
+                return m === 0 ? new Vec2(0, 0) : new Vec2(this.x / m, this.y / m);
+            }
+            distSq(v) { return (this.x - v.x) ** 2 + (this.y - v.y) ** 2; }
+        }
+
+        /**
+         * Grid System
+         * Manages the staggered hexagonal grid of bubbles.
+         */
+        class Grid {
+            constructor(rows, cols) {
+                this.rows = rows;
+                this.cols = cols;
+                this.cells = []; // 2D array [row][col] -> color string or null
+                this.frameCounter = 0; // for floating animation effect
+
+                this.initGrid();
+            }
+
+            initGrid() {
+                this.cells = [];
+                for (let r = 0; r < this.rows; r++) {
+                    const row = [];
+                    for (let c = 0; c < this.cols; c++) {
+                        // Initial puzzle setup (fill top 5 rows)
+                        if (r < 5) {
+                            row.push(this.getRandomColor());
+                        } else {
+                            row.push(null);
+                        }
+                    }
+                    this.cells.push(row);
+                }
+            }
+
+            getRandomColor() {
+                return CONFIG.COLORS[Math.floor(Math.random() * CONFIG.COLORS.length)];
+            }
+
+            // Convert Grid (row, col) to Screen (x, y) (Center of bubble)
+            getScreenPos(r, c) {
+                const isOdd = (r % 2 === 1);
+                let x = c * TILE_WIDTH + CONFIG.BUBBLE_RADIUS;
+
+                // Odd rows are shifted right by half a tile width (Radius)
+                if (isOdd) x += CONFIG.BUBBLE_RADIUS;
+
+                let y = r * ROW_HEIGHT + CONFIG.BUBBLE_RADIUS;
+                return new Vec2(x, y);
+            }
+
+            // Rough conversion from Screen(x,y) to Grid(r,c)
+            // Note: This is an approximation used for snapping.
+            // For precise hex checking we usually check distance to neighbors.
+            getGridPos(x, y) {
+                const r = Math.round((y - CONFIG.BUBBLE_RADIUS) / ROW_HEIGHT);
+
+                const isOdd = (r % 2 === 1);
+                let effectiveX = x - CONFIG.BUBBLE_RADIUS;
+                if (isOdd) effectiveX -= CONFIG.BUBBLE_RADIUS;
+
+                const c = Math.round(effectiveX / TILE_WIDTH);
+                return { r, c };
+            }
+
+            // Get valid neighbors of a cell (includes empty spots)
+            getNeighbors(r, c) {
+                const neighbors = [];
+                const isOdd = (r % 2 === 1);
+
+                // Directions in (row_diff, col_diff)
+                // Staggered grid logic is tricky.
+                // Even Row neighbors: 
+                //   TL(-1, -1), TR(-1, 0), L(0, -1), R(0, 1), BL(1, -1), BR(1, 0)
+                // Odd Row neighbors: 
+                //   TL(-1, 0), TR(-1, 1), L(0, -1), R(0, 1), BL(1, 0), BR(1, 1)
+
+                const offsets = isOdd ?
+                    [[0, -1], [0, 1], [-1, 0], [-1, 1], [1, 0], [1, 1]] :
+                    [[0, -1], [0, 1], [-1, -1], [-1, 0], [1, -1], [1, 0]];
+
+                for (let o of offsets) {
+                    const nr = r + o[0];
+                    const nc = c + o[1];
+                    // Bounds check
+                    if (nr >= 0 && nr < this.rows && nc >= 0 && nc < this.cols) {
+                        // Handle the staggered width edge case
+                        // Odd rows often have 1 fewer item or same, depending on implementation.
+                        // Here we assume fixed array size, but visually checks bounds.
+                        // In this simple model, we just use the array bounds.
+
+                        // Specific Check: If odd row shifted right, last col might be out of "visual" bounds?
+                        // For simplicity, we stick to array bounds for now.
+                        neighbors.push({ r: nr, c: nc });
+                    }
+                }
+                return neighbors;
+            }
+
+            // Find closest empty grid spot to a point
+            getClosestGridSlot(posVec) {
+                // We iterate through all likely candidates to find the one with min distance
+                let best = null;
+                let minRate = Infinity;
+
+                // Optimization: Only scan rows near the y position
+                const approxR = Math.round((posVec.y - CONFIG.BUBBLE_RADIUS) / ROW_HEIGHT);
+                const searchRadius = 2;
+
+                for (let r = Math.max(0, approxR - searchRadius); r < Math.min(this.rows, approxR + searchRadius + 1); r++) {
+                    for (let c = 0; c < this.cols; c++) {
+                        if (this.cells[r][c] !== null) continue; // Occupied
+
+                        const center = this.getScreenPos(r, c);
+                        const dSq = center.distSq(posVec);
+                        if (dSq < minRate) {
+                            minRate = dSq;
+                            best = { r, c, distSq: dSq };
+                        }
+                    }
+                }
+                return best; // { r, c, distSq }
+            }
+
+            // Check collision with any bubble
+            checkCollision(circlePos, radius) {
+                // Optimization: only check nearby rows
+                const approxR = Math.round((circlePos.y - CONFIG.BUBBLE_RADIUS) / ROW_HEIGHT);
+                const range = 2; // Check 2 rows above and below
+
+                for (let r = Math.max(0, approxR - range); r < Math.min(this.rows, approxR + range + 1); r++) {
+                    for (let c = 0; c < this.cols; c++) {
+                        if (this.cells[r][c] === null) continue;
+
+                        const center = this.getScreenPos(r, c);
+                        const distSq = center.distSq(circlePos);
+                        const minDist = (CONFIG.BUBBLE_RADIUS + radius);
+
+                        // Optimization: compare squares
+                        if (distSq < minDist * minDist) {
+                            return true;
+                        }
+                    }
+                }
+                return false;
+            }
+
+            addBubble(r, c, color) {
+                if (r >= 0 && r < this.rows && c >= 0 && c < this.cols) {
+                    this.cells[r][c] = color;
+                }
+            }
+
+            removeBubble(r, c) {
+                if (r >= 0 && r < this.rows && c >= 0 && c < this.cols) {
+                    this.cells[r][c] = null;
+                }
+            }
+
+            // Find connected cluster of same color
+            findCluster(startR, startC, matchColor, resultExclusionSet = new Set()) {
+                const cluster = [];
+                const queue = [{ r: startR, c: startC }];
+                const visited = new Set();
+                const key = (r, c) => `${r},${c}`;
+
+                visited.add(key(startR, startC));
+                if (resultExclusionSet) resultExclusionSet.add(key(startR, startC));
+
+                cluster.push({ r: startR, c: startC });
+
+                let head = 0;
+                while (head < queue.length) {
+                    const curr = queue[head++];
+                    const neighbors = this.getNeighbors(curr.r, curr.c);
+
+                    for (let n of neighbors) {
+                        const k = key(n.r, n.c);
+                        if (!visited.has(k)) {
+                            if (this.cells[n.r][n.c] === matchColor) {
+                                visited.add(k);
+                                if (resultExclusionSet) resultExclusionSet.add(k);
+                                cluster.push(n);
+                                queue.push(n);
+                            }
+                        }
+                    }
+                }
+                return cluster;
+            }
+
+            // Find all bubbles floating (not connected to top)
+            findFloatingClusters() {
+                const visited = new Set();
+                const key = (r, c) => `${r},${c}`;
+
+                // 1. Mark all bubbles connected to the ceiling
+                const queue = [];
+                // Add all occupied cells in row 0
+                for (let c = 0; c < this.cols; c++) {
+                    if (this.cells[0][c] !== null) {
+                        queue.push({ r: 0, c: c });
+                        visited.add(key(0, c));
+                    }
+                }
+
+                let head = 0;
+                while (head < queue.length) {
+                    const curr = queue[head++];
+                    const neighbors = this.getNeighbors(curr.r, curr.c);
+                    for (let n of neighbors) {
+                        const k = key(n.r, n.c);
+                        if (!visited.has(k) && this.cells[n.r][n.c] !== null) {
+                            visited.add(k);
+                            queue.push(n);
+                        }
+                    }
+                }
+
+                // 2. Identify all non-visited bubbles
+                const floating = [];
+                for (let r = 0; r < this.rows; r++) {
+                    for (let c = 0; c < this.cols; c++) {
+                        if (this.cells[r][c] !== null && !visited.has(key(r, c))) {
+                            floating.push({ r, c });
+                        }
+                    }
+                }
+                return floating;
+            }
+        }
+
+        /**
+         * Game Controller
+         */
+        class Game {
+            constructor(canvasId) {
+                this.canvas = document.getElementById(canvasId);
+                this.ctx = this.canvas.getContext('2d');
+                this.grid = new Grid(CONFIG.GRID_ROWS, CONFIG.GRID_COLS);
+
+                this.score = 0;
+                this.state = 'AIMING'; // AIMING, SHOOTING, GAME_OVER
+
+                // Cannon
+                this.cannonPos = new Vec2(this.canvas.width / 2, this.canvas.height - 40);
+                this.currentBubbleColor = this.grid.getRandomColor();
+                this.nextBubbleColor = this.grid.getRandomColor();
+
+                // Projectile
+                this.projPos = null;
+                this.projVel = null;
+
+                // Mouse interaction
+                this.mousePos = new Vec2(this.canvas.width / 2, 0);
+
+                // Animations
+                this.poppingAnimations = []; // {x, y, color, age}
+                this.floatingAnimations = []; // {x, y, color, vy, age}
+
+                this.bindEvents();
+                this.updateUI();
+                this.loop = this.loop.bind(this);
+                requestAnimationFrame(this.loop);
+            }
+
+            bindEvents() {
+                this.canvas.addEventListener('mousemove', (e) => {
+                    const rect = this.canvas.getBoundingClientRect();
+                    this.mousePos.x = e.clientX - rect.left;
+                    this.mousePos.y = e.clientY - rect.top;
+                });
+
+                this.canvas.addEventListener('click', (e) => {
+                    if (this.state === 'AIMING') {
+                        this.shoot();
+                    }
+                });
+            }
+
+            restart() {
+                this.grid.initGrid();
+                this.score = 0;
+                this.state = 'AIMING';
+                this.currentBubbleColor = this.grid.getRandomColor();
+                this.nextBubbleColor = this.grid.getRandomColor();
+                document.getElementById('game-over-modal').classList.add('hidden');
+                this.updateUI();
+            }
+
+            shoot() {
+                this.state = 'SHOOTING';
+                // Calculate vector from cannon to mouse
+                const dir = this.mousePos.sub(this.cannonPos).normalize();
+                this.projPos = new Vec2(this.cannonPos.x, this.cannonPos.y);
+                this.projVel = dir.scale(CONFIG.SPEED);
+            }
+
+            update() {
+                // Update Projectile
+                if (this.state === 'SHOOTING' && this.projPos) {
+                    this.projPos = this.projPos.add(this.projVel);
+
+                    // Wall Collision (Left/Right)
+                    if (this.projPos.x < CONFIG.BUBBLE_RADIUS) {
+                        this.projPos.x = CONFIG.BUBBLE_RADIUS;
+                        this.projVel.x *= -1;
+                    } else if (this.projPos.x > this.canvas.width - CONFIG.BUBBLE_RADIUS) {
+                        this.projPos.x = this.canvas.width - CONFIG.BUBBLE_RADIUS;
+                        this.projVel.x *= -1;
+                    }
+
+                    // Ceiling Collision
+                    if (this.projPos.y < CONFIG.BUBBLE_RADIUS) {
+                        this.snapToGrid();
+                        return;
+                    }
+
+                    // Bubble Collision
+                    if (this.grid.checkCollision(this.projPos, CONFIG.BUBBLE_RADIUS)) {
+                        this.snapToGrid();
+                        return;
+                    }
+                }
+
+                // Update floating animations (falling bubbles)
+                for (let i = this.floatingAnimations.length - 1; i >= 0; i--) {
+                    const anim = this.floatingAnimations[i];
+                    anim.y += anim.vy;
+                    anim.vy += 0.5; // gravity
+                    anim.x += Math.sin(anim.y * 0.05) * 1; // gentle sway
+
+                    if (anim.y > this.canvas.height + 50) {
+                        this.floatingAnimations.splice(i, 1);
+                    }
+                }
+
+                // Update popping animations
+                for (let i = this.poppingAnimations.length - 1; i >= 0; i--) {
+                    const anim = this.poppingAnimations[i];
+                    anim.age++;
+                    if (anim.age > 20) {
+                        this.poppingAnimations.splice(i, 1);
+                    }
+                }
+            }
+
+            snapToGrid() {
+                const slot = this.grid.getClosestGridSlot(this.projPos);
+
+                if (slot) {
+                    // Place bubble
+                    this.grid.addBubble(slot.r, slot.c, this.currentBubbleColor);
+
+                    // Check for matches
+                    const cluster = this.grid.findCluster(slot.r, slot.c, this.currentBubbleColor);
+
+                    if (cluster.length >= 3) {
+                        this.popBubbles(cluster);
+
+                        // Check for floating bubbles after clear
+                        const floating = this.grid.findFloatingClusters();
+                        if (floating.length > 0) {
+                            this.dropBubbles(floating);
+                        }
+                    }
+
+                    // Check Game Over (Bubble too low)
+                    if (this.checkGameOver()) {
+                        this.endGame();
+                        return;
+                    }
+
+                    // Reset for next shot
+                    this.currentBubbleColor = this.nextBubbleColor;
+                    this.nextBubbleColor = this.grid.getRandomColor();
+                    this.state = 'AIMING';
+                    this.projPos = null;
+                    this.updateUI();
+                } else {
+                    // Fallback if something weird happens (e.g. out of bounds) - stop shooting
+                    this.state = 'AIMING';
+                }
+            }
+
+            popBubbles(cluster) {
+                // Add Score (Exponential based on size)
+                this.score += cluster.length * 10 * (1 + (cluster.length - 3) * 0.5);
+                this.updateUI();
+
+                cluster.forEach(pt => {
+                    // Add visual effect
+                    const pos = this.grid.getScreenPos(pt.r, pt.c);
+                    this.poppingAnimations.push({
+                        x: pos.x, y: pos.y,
+                        color: this.grid.cells[pt.r][pt.c],
+                        age: 0
+                    });
+
+                    // Remove from logical grid
+                    this.grid.removeBubble(pt.r, pt.c);
+                });
+            }
+
+            dropBubbles(floating) {
+                this.score += floating.length * 20; // Bonus for drops
+                this.updateUI();
+
+                floating.forEach(pt => {
+                    const pos = this.grid.getScreenPos(pt.r, pt.c);
+                    this.floatingAnimations.push({
+                        x: pos.x, y: pos.y,
+                        color: this.grid.cells[pt.r][pt.c],
+                        vy: -2 // slight hop before fall
+                    });
+                    this.grid.removeBubble(pt.r, pt.c);
+                });
+            }
+
+            checkGameOver() {
+                // Check bottom row
+                const bottomRowIndex = this.grid.rows - 1;
+                for (let c = 0; c < this.grid.cols; c++) {
+                    if (this.grid.cells[bottomRowIndex][c]) return true;
+                }
+
+                // Also check if bubble placed over line (row > grid.rows-2) roughly
+                return false;
+            }
+
+            endGame() {
+                this.state = 'GAME_OVER';
+                document.getElementById('final-score').innerText = Math.floor(this.score);
+                document.getElementById('game-over-modal').classList.remove('hidden');
+            }
+
+            updateUI() {
+                document.getElementById('score-display').innerText = Math.floor(this.score);
+
+                const nextBubbleContainer = document.getElementById('next-bubble-preview');
+                nextBubbleContainer.innerHTML = '';
+                const bubble = document.createElement('div');
+                bubble.className = 'bubble-render';
+                bubble.style.backgroundColor = this.nextBubbleColor;
+                bubble.style.color = this.nextBubbleColor; // shadow color inherit
+                nextBubbleContainer.appendChild(bubble);
+            }
+
+            draw() {
+                // Clear Canvas
+                this.ctx.fillStyle = '#1e293b'; // Matches panel bg slightly for transparency
+                this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+
+                // Draw Aim Line
+                if (this.state === 'AIMING') {
+                    this.ctx.beginPath();
+                    this.ctx.moveTo(this.cannonPos.x, this.cannonPos.y);
+                    this.ctx.lineTo(this.mousePos.x, this.mousePos.y);
+                    this.ctx.setLineDash([5, 5]);
+                    this.ctx.strokeStyle = 'rgba(255, 255, 255, 0.2)';
+                    this.ctx.lineWidth = 2;
+                    this.ctx.stroke();
+                    this.ctx.setLineDash([]);
+                }
+
+                // Draw Grid Bubbles
+                for (let r = 0; r < this.grid.rows; r++) {
+                    for (let c = 0; c < this.grid.cols; c++) {
+                        const color = this.grid.cells[r][c];
+                        if (color) {
+                            const pos = this.grid.getScreenPos(r, c);
+                            this.drawBubble3D(pos.x, pos.y, color);
+                        }
+                    }
+                }
+
+                // Draw Projectile
+                if (this.state === 'SHOOTING' && this.projPos) {
+                    this.drawBubble3D(this.projPos.x, this.projPos.y, this.currentBubbleColor);
+                } else if (this.state === 'AIMING') {
+                    // Draw Loaded Bubble
+                    this.drawBubble3D(this.cannonPos.x, this.cannonPos.y, this.currentBubbleColor);
+                }
+
+                // Draw Animations
+                this.drawEffects();
+            }
+
+            drawBubble3D(x, y, color, scale = 1) {
+                const r = CONFIG.BUBBLE_RADIUS * scale;
+
+                // Main sphere
+                this.ctx.beginPath();
+                this.ctx.arc(x, y, r, 0, Math.PI * 2);
+                this.ctx.fillStyle = color;
+                this.ctx.shadowBlur = 10;
+                this.ctx.shadowColor = color;
+                this.ctx.fill();
+                this.ctx.shadowBlur = 0;
+
+                // Shine/Gloss
+                this.ctx.beginPath();
+                this.ctx.arc(x - r * 0.3, y - r * 0.3, r * 0.3, 0, Math.PI * 2);
+                this.ctx.fillStyle = 'rgba(255,255,255,0.3)';
+                this.ctx.fill();
+            }
+
+            drawEffects() {
+                // Popping logic
+                this.poppingAnimations.forEach(anim => {
+                    this.ctx.save();
+                    this.ctx.globalAlpha = 1 - (anim.age / 20);
+                    this.ctx.beginPath();
+                    this.ctx.arc(anim.x, anim.y, CONFIG.BUBBLE_RADIUS * (1 + anim.age / 10), 0, Math.PI * 2);
+                    this.ctx.fillStyle = anim.color;
+                    this.ctx.fill();
+                    this.ctx.restore();
+                });
+
+                // Floating/Dropping logic
+                this.floatingAnimations.forEach(anim => {
+                    this.drawBubble3D(anim.x, anim.y, anim.color);
+                });
+            }
+
+            loop() {
+                this.update();
+                this.draw();
+                requestAnimationFrame(this.loop);
+            }
+        }
+
+        // Start Game
+        const game = new Game('gameCanvas');
+
+    </script>
+</body>
+
+</html>
